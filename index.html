@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="my"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Offline မြေပုံ</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#007b8a">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+:root{--bg:#fff;--fg:#17333a;--ac:#007b8a}
+body.dark{--bg:#1e2a2e;--fg:#e8f4f5}
+body.dark .leaflet-tile{filter:brightness(.65)}
+html,body,#map{margin:0;height:100%;font-family:'Noto Sans Myanmar',sans-serif}
+button,input{font:inherit;border:0;border-radius:22px;padding:10px 14px;background:var(--bg);color:var(--fg);box-shadow:0 2px 6px #0005}
+.ui{position:fixed;z-index:1000}
+#top{top:calc(10px + env(safe-area-inset-top,0px));left:10px;right:10px;display:flex;gap:6px}
+#q{flex:1;min-width:0}
+#side{right:10px;top:35%;display:flex;flex-direction:column;gap:10px}
+#info{left:10px;right:10px;bottom:calc(72px + env(safe-area-inset-bottom,0px));background:var(--bg);color:var(--fg);border-radius:14px;padding:8px 12px;font-size:13px;line-height:1.7}
+#bar{left:0;right:0;bottom:0;display:flex;gap:6px;overflow-x:auto;padding:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}
+#bar button{white-space:nowrap}
+button.on{background:var(--ac);color:#fff}
+#panel{left:10px;right:10px;top:70px;max-height:55%;overflow:auto;background:var(--bg);color:var(--fg);border-radius:16px;padding:10px;display:none;box-shadow:0 4px 18px #0006}
+.row{display:flex;gap:6px;margin:8px 0}.row button:first-child{flex:1;text-align:left}
+</style></head><body>
+<div id="map"></div>
+<div class="ui" id="top"><input id="q" placeholder="နေရာ / ကိုဩဒိနိတ် ရှာရန်"><button id="find">🔍</button></div>
+<div class="ui" id="panel"></div>
+<div class="ui" id="side"><button id="layer">🗺️</button><button id="night">🌙</button><button id="share">📤</button><button id="loc">🎯</button></div>
+<div class="ui" id="info">🎯 ကိုနှိပ်ပြီး တည်နေရာဖွင့်ပါ</div>
+<div class="ui" id="bar">
+<button id="save">📍 နေရာမှတ်</button><button id="list">⭐ စာရင်း</button>
+<button id="measure">📏 အကွာတိုင်း</button><button id="track">🔴 လမ်းကြောင်း</button>
+<button id="more">⚙️ Backup</button></div>
+<script>
+const $=id=>document.getElementById(id);
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert('သိမ်း၍မရပါ')}};
+const say=t=>$('info').textContent=t;
+
+let db;
+const ready=new Promise(r=>{try{const o=indexedDB.open('tiles',1);
+o.onupgradeneeded=()=>o.result.createObjectStore('t');
+o.onsuccess=()=>{db=o.result;r()};o.onerror=()=>r()}catch{r()}});
+const req=(mode,fn)=>new Promise(r=>{if(!db)return r();const q=fn(db.transaction('t',mode).objectStore('t'));q.onsuccess=()=>r(q.result);q.onerror=()=>r()});
+const Cached=L.TileLayer.extend({createTile(c,done){
+const img=document.createElement('img'),url=this.getTileUrl(c);
+const show=b=>{const u=URL.createObjectURL(b);img.onload=()=>{URL.revokeObjectURL(u);done(null,img)};img.src=u};
+ready.then(()=>req('readonly',s=>s.get(url))).then(async b=>{
+if(b)return show(b);
+try{const res=await fetch(url);if(!res.ok)throw 0;const n=await res.blob();req('readwrite',s=>s.put(n,url));show(n)}
+catch{done(new Error('offline'),img)}});
+return img}});
+
+const layers=[
+['မူရင်း',new Cached('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'})],
+['မြေအနေအထား',new Cached('https://a.tile.opentopomap.org/{z}/{x}/{y}.png',{maxZoom:17,attribution:'© OpenStreetMap, SRTM | © OpenTopoMap (CC-BY-SA)'})],
+['ဂြိုဟ်တု (Online သာ)',L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:18,attribution:'© Esri'})]];
+const last=get('view',[21,96,6]);
+const map=L.map('map',{zoomControl:false}).setView([last[0],last[1]],last[2]);
+let cur=0;layers[0][1].addTo(map);L.control.scale({imperial:false,position:'topright'}).addTo(map);
+map.on('moveend',()=>{const c=map.getCenter();put('view',[c.lat,c.lng,map.getZoom()])});
+
+const close=()=>$('panel').style.display='none';
+function panel(rows){const p=$('panel');p.textContent='';p.style.display='block';
+[...rows,[['✕ ပိတ်မည်',close]]].forEach(items=>{const d=document.createElement('div');d.className='row';
+items.forEach(([t,f])=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;d.append(b)});p.append(d)})}
+$('layer').onclick=()=>panel(layers.map((l,i)=>[[(i==cur?'✓ ':'')+l[0],()=>{map.removeLayer(layers[cur][1]);cur=i;l[1].addTo(map);close()}]]));
+const night=on=>{document.body.classList.toggle('dark',on);put('dark',on)};
+night(get('dark',false));$('night').onclick=()=>night(!get('dark',false));
+
+let me,dot,ring,watch,follow=false,target,line,lock,recording=false,heading='',trail=get('trail',[]);
+const trailLine=L.polyline(trail,{color:'#e53935',weight:5}).addTo(map);
+const dist=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(2)+' km';
+const total=a=>a.reduce((d,p,i)=>i?d+L.latLng(p).distanceTo(a[i-1]):0,0);
+function bearing(a,b){const r=Math.PI/180,y=Math.sin((b.lng-a.lng)*r)*Math.cos(b.lat*r),
+x=Math.cos(a.lat*r)*Math.sin(b.lat*r)-Math.sin(a.lat*r)*Math.cos(b.lat*r)*Math.cos((b.lng-a.lng)*r);
+return Math.round((Math.atan2(y,x)/r+360)%360)}
+function onPos({coords:c}){me=L.latLng(c.latitude,c.longitude);
+if(!dot){ring=L.circle(me,{radius:c.accuracy,weight:1}).addTo(map);dot=L.circleMarker(me,{radius:8,color:'#fff',weight:3,fillColor:'#1a73e8',fillOpacity:1}).addTo(map);map.setView(me,16)}
+dot.setLatLng(me);ring.setLatLng(me).setRadius(c.accuracy);if(follow)map.panTo(me);
+if(recording&&c.accuracy<50){const l=trail[trail.length-1];if(!l||me.distanceTo(l)>8){trail.push([me.lat,me.lng]);trailLine.setLatLngs(trail);put('trail',trail)}}
+let t=`${me.lat.toFixed(5)}, ${me.lng.toFixed(5)} (±${Math.round(c.accuracy)} m)`;
+if(c.speed>0.5)t+=` | ${(c.speed*3.6).toFixed(0)} km/h`;t+=heading;
+if(recording)t+=` | ခရီး ${dist(total(trail))}`;
+line?.remove();if(target){t+=` | ပန်းတိုင် ${dist(me.distanceTo(target))}, ${bearing(me,target)}°`;line=L.polyline([me,target],{dashArray:'8'}).addTo(map)}
+say(t)}
+function gps(){if(watch!=null)return;if(!navigator.geolocation)return say('GPS မရပါ');say('GPS ရှာနေသည်… ကွင်းပြင်တွင် ပိုမြန်ပါသည်');
+watch=navigator.geolocation.watchPosition(onPos,e=>say(e.code==1?'Location ခွင့်ပြုချက်ပေးပါ':'GPS မရသေးပါ။ ကွင်းပြင်သို့ထွက်ပါ'),{enableHighAccuracy:true,maximumAge:5000})}
+$('loc').onclick=()=>{follow=!follow;$('loc').classList.toggle('on',follow);gps();if(me)map.setView(me,Math.max(map.getZoom(),16))};
+map.on('dragstart',()=>{follow=false;$('loc').classList.remove('on')});
+addEventListener('deviceorientationabsolute',e=>{if(e.alpha!=null)heading=` | 🧭 ${Math.round(360-e.alpha)%360}°`});
+$('share').onclick=async()=>{const p=me||map.getCenter(),t=`${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`;
+try{if(navigator.share)await navigator.share({text:t});else{await navigator.clipboard.writeText(t);say('ကူးပြီး: '+t)}}catch{say(t)}};
+
+let places=get('places',[]);const marks=L.layerGroup().addTo(map);
+function draw(){marks.clearLayers();places.forEach(p=>{const s=document.createElement('b');s.textContent=p.n;L.marker([p.a,p.o],{icon:L.divIcon({html:'📍',className:'',iconSize:[24,24],iconAnchor:[12,22]})}).bindPopup(s).addTo(marks)})}
+const keep=()=>{put('places',places);draw()};
+function addPlace(ll){const n=prompt('နေရာအမည်');if(n){places.push({n,a:ll.lat,o:ll.lng});keep()}}
+draw();
+$('save').onclick=()=>addPlace(me&&confirm('လက်ရှိတည်နေရာကို မှတ်မလား? (Cancel = မြေပုံအလယ်)')?me:map.getCenter());
+map.on('contextmenu',e=>addPlace(e.latlng));
+const go=p=>{follow=false;$('loc').classList.remove('on');map.setView([p.a,p.o],16);close()};
+function showList(){const rows=places.map(p=>[[p.n,()=>go(p)],['➤',()=>{target=L.latLng(p.a,p.o);go(p);gps()}],['🗑',()=>{if(confirm('ဖျက်မလား?')){places=places.filter(x=>x!==p);keep();showList()}}]]);
+if(target)rows.push([['ပန်းတိုင်ဖျက်',()=>{target=null;line?.remove();close()}]]);panel(rows)}
+$('list').onclick=showList;
+
+$('find').onclick=async()=>{const q=$('q').value.trim();if(!q)return;
+const m=q.match(/^(-?[\d.]+)\s*,\s*(-?[\d.]+)$/);if(m)return go({a:+m[1],o:+m[2]});
+let hit=places.filter(p=>p.n.toLowerCase().includes(q.toLowerCase()));
+if(navigator.onLine)try{const j=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&q='+encodeURIComponent(q))).json();
+hit=hit.concat(j.map(x=>({n:x.display_name,a:+x.lat,o:+x.lon})))}catch{}
+if(!hit.length)return say('ရှာမတွေ့ပါ');
+panel(hit.map(p=>[[p.n,()=>go(p)],['📍',()=>{places.push(p);keep();close()}]]))};
+$('q').onkeydown=e=>{if(e.key=='Enter')$('find').click()};
+
+let measuring=false,pts=[];const ml=L.polyline([],{color:'#7b1fa2'}).addTo(map);
+$('measure').onclick=()=>{measuring=!measuring;pts=[];ml.setLatLngs(pts);$('measure').classList.toggle('on',measuring);say(measuring?'မြေပုံပေါ် အမှတ်များနှိပ်ပါ':'တိုင်းတာမှုပိတ်ပြီး')};
+map.on('click',e=>{close();if(measuring){pts.push(e.latlng);ml.setLatLngs(pts);say('အကွာအဝေး: '+dist(total(pts)))}});
+
+$('track').onclick=async()=>{recording=!recording;$('track').classList.toggle('on',recording);
+if(recording){if(trail.length&&confirm('လမ်းကြောင်းဟောင်းကို ဖျက်မလား?')){trail=[];trailLine.setLatLngs(trail);put('trail',trail)}gps();say('လမ်းကြောင်းမှတ်နေသည်');
+try{lock=await navigator.wakeLock.request('screen')}catch{}}
+else{lock?.release();say('ခရီးအကွာ: '+dist(total(trail)))}};
+
+$('more').onclick=async()=>{const n=await req('readonly',s=>s.count())||0;
+panel([
+[['📋 Backup ကူးမည်',async()=>{const t=JSON.stringify(places);try{await navigator.clipboard.writeText(t);say('ကူးပြီးပါပြီ')}catch{prompt('ကူးယူပါ',t)}close()}]],
+[['📥 Backup ပြန်သွင်းမည်',()=>{const t=prompt('Backup စာသား ထည့်ပါ');if(!t)return;try{places=places.concat(JSON.parse(t).filter(p=>typeof p.n=='string'&&isFinite(p.a)&&isFinite(p.o)));keep();close()}catch{alert('စာသား မမှန်ပါ')}}]],
+[[`🗑 သိမ်းထားသောမြေပုံဖျက် (${n} ကွက်)`,async()=>{if(confirm('အားလုံးဖျက်မလား?')){await req('readwrite',s=>s.clear());close()}}]]])};
+
+navigator.storage?.persist?.();
+if('serviceWorker'in navigator&&location.protocol=='https:')navigator.serviceWorker.register('sw.js');
+</script></body></html>
